@@ -13,7 +13,7 @@ const SHEET_ID =
   "1lukJC1vKSq02Nus23svZ21_pp-86fz0mU1EARjalCBI";
 
 const GOOGLE_APPS_SCRIPT_URL =
-  "https://script.google.com/macros/s/AKfycbybWwQPq_ZvTW8WgjrIWCQPdzSD18140au458oJOQnCmxkjHwKWSQ18zuIbCqp_gRDv/exec";
+  "https://script.google.com/macros/s/AKfycbxtP_J9gK4LBQvIiDbjBpU_ERfeZFfQmCO9yNT_lJcTNnTT6k8tSCzTdLKGK4eyxSw4/exec";
 
 const GOOGLE_SHEETS = {
   SHOPS_BALANCE: 0,
