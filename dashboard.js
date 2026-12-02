@@ -1,6 +1,7 @@
 
 /* =========================================================
    DASHBOARD.JS – GOOGLE APPS SCRIPT JSONP INTEGRATED VERSION
+   UPDATED: TIMEOUT + RETRY + SEQUENTIAL ZIP FETCHING
    ========================================================= */
 
 
@@ -175,11 +176,16 @@ function parseCSV(text) {
 
 /* =========================================================
    3. GOOGLE SHEETS FETCHING - APPS SCRIPT JSONP
+   TIMEOUT + AUTOMATIC RETRY
    ========================================================= */
 
 let jsonpCounter = 0;
 
-function fetchGoogleSheet(sheetName) {
+const GOOGLE_SHEET_TIMEOUT = 60000;
+const GOOGLE_SHEET_RETRIES = 2;
+
+
+function fetchGoogleSheetAttempt(sheetName) {
 
   const gid = GOOGLE_SHEETS[sheetName];
 
@@ -205,15 +211,10 @@ function fetchGoogleSheet(sheetName) {
     url.searchParams.set("gid", gid);
     url.searchParams.set("callback", callbackName);
 
+    // Prevent cached responses
+    url.searchParams.set("_ts", Date.now());
+
     let finished = false;
-
-    const cleanup = () => {
-
-      delete window[callbackName];
-
-      script.remove();
-
-    };
 
     const timeout = setTimeout(() => {
 
@@ -229,15 +230,25 @@ function fetchGoogleSheet(sheetName) {
         )
       );
 
-    }, 30000);
+    }, GOOGLE_SHEET_TIMEOUT);
+
+
+    const cleanup = () => {
+
+      clearTimeout(timeout);
+
+      delete window[callbackName];
+
+      script.remove();
+
+    };
+
 
     window[callbackName] = data => {
 
       if (finished) return;
 
       finished = true;
-
-      clearTimeout(timeout);
 
       cleanup();
 
@@ -281,13 +292,12 @@ function fetchGoogleSheet(sheetName) {
 
     };
 
+
     script.onerror = () => {
 
       if (finished) return;
 
       finished = true;
-
-      clearTimeout(timeout);
 
       cleanup();
 
@@ -299,11 +309,70 @@ function fetchGoogleSheet(sheetName) {
 
     };
 
+
     script.src = url.toString();
 
     document.head.appendChild(script);
 
   });
+
+}
+
+
+async function fetchGoogleSheet(sheetName) {
+
+  let lastError;
+
+  for (
+    let attempt = 1;
+    attempt <= GOOGLE_SHEET_RETRIES + 1;
+    attempt++
+  ) {
+
+    try {
+
+      console.log(
+        `Fetching ${sheetName} (attempt ${attempt}/${GOOGLE_SHEET_RETRIES + 1})`
+      );
+
+      const data =
+        await fetchGoogleSheetAttempt(sheetName);
+
+      console.log(
+        `Successfully fetched ${sheetName}: ${data.length} records`
+      );
+
+      return data;
+
+    } catch (err) {
+
+      lastError = err;
+
+      console.warn(
+        `${sheetName} attempt ${attempt} failed:`,
+        err.message
+      );
+
+      if (attempt <= GOOGLE_SHEET_RETRIES) {
+
+        console.log(
+          `Retrying ${sheetName}...`
+        );
+
+        await new Promise(resolve =>
+          setTimeout(resolve, attempt * 2000)
+        );
+
+      }
+
+    }
+
+  }
+
+  throw new Error(
+    `${sheetName} failed after ${GOOGLE_SHEET_RETRIES + 1} attempts. ` +
+    (lastError?.message || "")
+  );
 
 }
 
@@ -325,6 +394,14 @@ async function fetchWalletSheet(url) {
   }
 
   const data = await response.json();
+
+  if (!Array.isArray(data)) {
+
+    throw new Error(
+      "Wallet sheet returned invalid data."
+    );
+
+  }
 
   return data.map(normalize);
 
@@ -507,9 +584,11 @@ function sortData(column) {
 
 function renderTable() {
 
-  const tableHead = document.getElementById("tableHeader");
+  const tableHead =
+    document.getElementById("tableHeader");
 
-  const tableBody = document.getElementById("tableBody");
+  const tableBody =
+    document.getElementById("tableBody");
 
   tableHead.innerHTML = "";
   tableBody.innerHTML = "";
@@ -546,7 +625,8 @@ function renderTable() {
 
   });
 
-  const start = (currentPage - 1) * rowsPerPage;
+  const start =
+    (currentPage - 1) * rowsPerPage;
 
   const pageData = filteredData.slice(
     start,
@@ -624,7 +704,8 @@ function renderTable() {
 
 function renderTotals() {
 
-  const totalsDiv = document.getElementById("totalsRow");
+  const totalsDiv =
+    document.getElementById("totalsRow");
 
   totalsDiv.innerHTML = "";
 
@@ -725,7 +806,8 @@ function updateTeamDashboardLink() {
 
 function buildTeamLeaderDropdown(data) {
 
-  const dd = document.getElementById("leaderFilter");
+  const dd =
+    document.getElementById("leaderFilter");
 
   dd.innerHTML =
     '<option value="ALL">All Team Leaders</option>';
@@ -761,9 +843,13 @@ function buildTeamLeaderDropdown(data) {
 }
 
 
-function buildGroupDropdown(data, selectedLeader = "ALL") {
+function buildGroupDropdown(
+  data,
+  selectedLeader = "ALL"
+) {
 
-  const dd = document.getElementById("groupFilter");
+  const dd =
+    document.getElementById("groupFilter");
 
   dd.innerHTML =
     '<option value="ALL">All Groups</option>';
@@ -928,6 +1014,7 @@ function exportCSV() {
 
 /* =========================================================
    15. ZIP DOWNLOAD
+   UPDATED: SEQUENTIAL FETCHING
    ========================================================= */
 
 async function downloadAllShops() {
@@ -966,40 +1053,61 @@ async function downloadAllShops() {
 
   const zip = new JSZip();
 
+  const zipBtn =
+    document.getElementById("downloadAllShopsBtn");
+
   try {
 
-    const [
-      depositData,
-      withdrawalData,
-      stlmData,
-      commDataRaw,
-      shopBalanceDataRaw,
-      walletDP,
-      walletWD
-    ] = await Promise.all([
+    if (zipBtn) {
+      zipBtn.disabled = true;
+      zipBtn.textContent = "Preparing ZIP...";
+    }
 
-      fetchGoogleSheet("DEPOSIT"),
 
-      fetchGoogleSheet("WITHDRAWAL"),
+    // ===========================
+    // FETCH DATA SEQUENTIALLY
+    // ===========================
 
-      fetchGoogleSheet("STLM"),
+    console.log("Starting ZIP data collection...");
 
-      fetchGoogleSheet("COMM"),
+    const depositData =
+      await fetchGoogleSheet("DEPOSIT");
 
-      fetchGoogleSheet("SHOPS_BALANCE"),
+    const withdrawalData =
+      await fetchGoogleSheet("WITHDRAWAL");
 
-      fetchWalletSheet(WALLET_SHEETS.DP),
+    const stlmData =
+      await fetchGoogleSheet("STLM");
 
-      fetchWalletSheet(WALLET_SHEETS.WD)
+    const commDataRaw =
+      await fetchGoogleSheet("COMM");
 
-    ]);
+    const shopBalanceDataRaw =
+      await fetchGoogleSheet("SHOPS_BALANCE");
 
-    const shopBalanceData = shopBalanceDataRaw;
+    console.log("Fetching wallet DP...");
 
-    const commData = commDataRaw;
+    const walletDP =
+      await fetchWalletSheet(WALLET_SHEETS.DP);
+
+    console.log("Fetching wallet WD...");
+
+    const walletWD =
+      await fetchWalletSheet(WALLET_SHEETS.WD);
+
+    console.log("All ZIP data successfully collected.");
+
+
+    const shopBalanceData =
+      shopBalanceDataRaw;
+
+    const commData =
+      commDataRaw;
+
 
     const normalizeStr = str =>
       (str || "").trim().toUpperCase();
+
 
     const parseNum = v => {
 
@@ -1022,6 +1130,7 @@ async function downloadAllShops() {
 
     };
 
+
     const formatNum = v =>
       (v || 0).toLocaleString(
         "en-US",
@@ -1033,12 +1142,13 @@ async function downloadAllShops() {
 
 
     // ===========================
-    // Process Each Shop
+    // PROCESS EACH SHOP
     // ===========================
 
     for (const shop of filteredData) {
 
-      const shopName = shop["SHOP NAME"];
+      const shopName =
+        shop["SHOP NAME"];
 
       const normalizedShop =
         normalizeStr(shopName);
@@ -1048,7 +1158,7 @@ async function downloadAllShops() {
 
 
       // ===========================
-      // Shop Information
+      // SHOP INFORMATION
       // ===========================
 
       const shopRow = shopBalanceData.find(
@@ -1092,7 +1202,7 @@ async function downloadAllShops() {
 
 
       // ===========================
-      // Collect Transaction Dates
+      // COLLECT TRANSACTION DATES
       // ===========================
 
       const datesSet = new Set([
@@ -1128,7 +1238,7 @@ async function downloadAllShops() {
 
 
       // ===========================
-      // Sheet 1 - Balance Summary
+      // SHEET 1 - BALANCE SUMMARY
       // ===========================
 
       const summaryRows = [];
@@ -1179,7 +1289,7 @@ async function downloadAllShops() {
 
 
       // ===========================
-      // B/F Balance
+      // B/F BALANCE
       // ===========================
 
       let runningBalance =
@@ -1208,7 +1318,7 @@ async function downloadAllShops() {
 
 
       // ===========================
-      // Daily Transaction Rows
+      // DAILY TRANSACTION ROWS
       // ===========================
 
       for (const date of sortedDates) {
@@ -1295,7 +1405,7 @@ async function downloadAllShops() {
 
 
         // ===========================
-        // Running Balance
+        // RUNNING BALANCE
         // ===========================
 
         runningBalance +=
@@ -1313,7 +1423,7 @@ async function downloadAllShops() {
 
 
         // ===========================
-        // Add Daily Row
+        // ADD DAILY ROW
         // ===========================
 
         summaryRows.push([
@@ -1350,7 +1460,7 @@ async function downloadAllShops() {
 
 
       // ===========================
-      // Sheet 2 - Wallet Details
+      // SHEET 2 - WALLET DETAILS
       // ===========================
 
       const walletRows = [
@@ -1401,7 +1511,7 @@ async function downloadAllShops() {
 
 
       // ===========================
-      // Create Excel Workbook
+      // CREATE EXCEL WORKBOOK
       // ===========================
 
       const wb = XLSX.utils.book_new();
@@ -1428,7 +1538,7 @@ async function downloadAllShops() {
 
 
       // ===========================
-      // Add Excel File Into ZIP
+      // ADD EXCEL FILE INTO ZIP
       // ===========================
 
       const excelBuffer = XLSX.write(
@@ -1439,7 +1549,8 @@ async function downloadAllShops() {
         }
       );
 
-      const folder = zip.folder(teamLeader);
+      const folder =
+        zip.folder(teamLeader);
 
       folder.file(
         `${shopName}.xlsx`,
@@ -1450,8 +1561,10 @@ async function downloadAllShops() {
 
 
     // ===========================
-    // Download ZIP
+    // GENERATE ZIP
     // ===========================
+
+    console.log("Generating ZIP file...");
 
     const content = await zip.generateAsync({
       type: "blob"
@@ -1464,13 +1577,22 @@ async function downloadAllShops() {
         .slice(0, 10)}.zip`
     );
 
+    console.log("ZIP download completed.");
+
   } catch (err) {
 
-    console.error(err);
+    console.error("ZIP generation failed:", err);
 
     alert(
       "Failed to generate ZIP: " + err.message
     );
+
+  } finally {
+
+    if (zipBtn) {
+      zipBtn.disabled = false;
+      zipBtn.textContent = "🗂 Download All Summaries (ZIP)";
+    }
 
   }
 
