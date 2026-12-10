@@ -37,7 +37,6 @@ const TL_PINS = {
   "MUMTA": "523589",
   "NOYON": "689773",
   "MIHOR": "721657",
-  "MIRAAN": "395267"
   "KAISARUL": "394156"
 };
 
